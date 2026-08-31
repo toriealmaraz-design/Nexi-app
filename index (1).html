@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>Nexi</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0B0E1A">
+<style>
+  :root {
+    --nexi-bg: #0B0E1A;
+    --nexi-surface: #1E2235;
+    --nexi-primary: #7C4DFF;
+    --nexi-secondary: #00E5FF;
+    --nexi-user-bubble: #2A2F4A;
+    --nexi-text: #F5F6FA;
+    --nexi-text-muted: #8A8FA3;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--nexi-bg);
+    color: var(--nexi-text);
+    font-family: -apple-system, Roboto, Segoe UI, sans-serif;
+  }
+  #app {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    padding: 16px;
+  }
+  #topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 8px 0;
+  }
+  #topbar .logo {
+    font-size: 22px;
+    font-weight: bold;
+    color: var(--nexi-secondary);
+    letter-spacing: 2px;
+  }
+  #status {
+    font-size: 10px;
+    font-weight: bold;
+    padding: 4px 10px;
+    border-radius: 20px;
+    background: var(--nexi-surface);
+    color: #FFD400;
+  }
+  #status.ready { color: #00FFA3; }
+  #messages {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 0;
+  }
+  .bubble-row { display: flex; }
+  .bubble-row.user { justify-content: flex-end; }
+  .bubble {
+    max-width: 80%;
+    padding: 14px;
+    border-radius: 16px;
+    font-size: 14px;
+    line-height: 1.4;
+    border: 1px solid transparent;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+  }
+  .bubble.assistant {
+    background: var(--nexi-surface);
+    border-color: rgba(0,229,255,0.4);
+  }
+  .bubble.user {
+    background: var(--nexi-user-bubble);
+    border-color: rgba(124,77,255,0.4);
+  }
+  #dock {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-top: 8px;
+  }
+  #micBtn {
+    width: 48px; height: 48px;
+    border-radius: 50%;
+    border: none;
+    background: var(--nexi-surface);
+    color: var(--nexi-text);
+    font-size: 18px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  #micBtn.listening { background: var(--nexi-secondary); }
+  #promptInput {
+    flex: 1;
+    background: var(--nexi-surface);
+    border: 1px solid transparent;
+    border-radius: 24px;
+    padding: 12px 16px;
+    color: var(--nexi-text);
+    font-size: 14px;
+    outline: none;
+  }
+  #promptInput:focus { border-color: var(--nexi-primary); }
+  #promptInput::placeholder { color: var(--nexi-text-muted); }
+  #sendBtn {
+    width: 48px; height: 48px;
+    border-radius: 50%;
+    border: none;
+    background: var(--nexi-primary);
+    color: white;
+    font-size: 18px;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  #sendBtn:disabled, #micBtn:disabled, #promptInput:disabled { opacity: 0.5; cursor: not-allowed; }
+  #loadingBar {
+    font-size: 12px;
+    color: var(--nexi-text-muted);
+    text-align: center;
+    padding: 4px 0;
+  }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="topbar">
+    <div class="logo">NEXI</div>
+    <div id="status">LOADING MODEL...</div>
+  </div>
+  <div id="loadingBar"></div>
+  <div id="messages"></div>
+  <div id="dock">
+    <button id="micBtn" disabled title="Voice input">🎤</button>
+    <input id="promptInput" type="text" placeholder="Ask Nexi..." disabled>
+    <button id="sendBtn" disabled>➔</button>
+  </div>
+</div>
+
+<script type="module">
+  import { Wllama } from 'https://cdn.jsdelivr.net/npm/@wllama/wllama@2/esm/index.js';
+  import WasmFromCDN from 'https://cdn.jsdelivr.net/npm/@wllama/wllama@2/esm/wasm-from-cdn.js';
+
+  const statusEl = document.getElementById('status');
+  const loadingBarEl = document.getElementById('loadingBar');
+  const messagesEl = document.getElementById('messages');
+  const promptInput = document.getElementById('promptInput');
+  const sendBtn = document.getElementById('sendBtn');
+  const micBtn = document.getElementById('micBtn');
+
+  let wllama = null;
+  let isReady = false;
+  let isGenerating = false;
+
+  function addBubble(text, isUser) {
+    const row = document.createElement('div');
+    row.className = 'bubble-row ' + (isUser ? 'user' : 'assistant');
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble ' + (isUser ? 'user' : 'assistant');
+    bubble.textContent = text;
+    row.appendChild(bubble);
+    messagesEl.appendChild(row);
+    messagesEl.scrollTop = messagesEl.scrollHeight;
+    return bubble;
+  }
+
+  function setReady(ready) {
+    isReady = ready;
+    statusEl.textContent = ready ? 'OFFLINE GGUF ACTIVE' : 'LOADING MODEL...';
+    statusEl.className = ready ? 'ready' : '';
+    promptInput.disabled = !ready || isGenerating;
+    sendBtn.disabled = !ready || isGenerating;
+    micBtn.disabled = !ready || isGenerating || !('webkitSpeechRecognition' in window || 'SpeechRecognition' in window);
+  }
+
+  async function initModel() {
+    wllama = new Wllama(WasmFromCDN);
+    try {
+      // Points at the same public Qwen2.5-0.5B-Instruct Q4_K_M gguf you already
+      // downloaded — loaded from Hugging Face's CDN instead of bundled locally,
+      // so the app itself stays tiny and this file downloads (and caches) once.
+      await wllama.loadModelFromHF(
+        { repo: 'Qwen/Qwen2.5-0.5B-Instruct-GGUF', file: 'qwen2.5-0.5b-instruct-q4_k_m.gguf' },
+        {
+          progressCallback: ({ loaded, total }) => {
+            const pct = total ? Math.round((loaded / total) * 100) : 0;
+            loadingBarEl.textContent = `Downloading model... ${pct}%`;
+          }
+        }
+      );
+      loadingBarEl.textContent = '';
+      setReady(true);
+      addBubble('Nexi local model online. Ready for text or voice.', false);
+    } catch (e) {
+      statusEl.textContent = 'MODEL LOAD FAILED';
+      loadingBarEl.textContent = String(e && e.message ? e.message : e);
+      console.error(e);
+    }
+  }
+
+  async function sendPrompt(userText) {
+    if (!isReady || isGenerating || !userText.trim()) return;
+    addBubble(userText, true);
+    promptInput.value = '';
+    isGenerating = true;
+    setReady(true);
+
+    const replyBubble = addBubble('', false);
+    try {
+      const result = await wllama.createChatCompletion({
+        messages: [
+          { role: 'system', content: 'You are Nexi, a smart offline assistant.' },
+          { role: 'user', content: userText }
+        ],
+        nPredict: 256,
+        onNewToken: (token, piece, currentText) => {
+          replyBubble.textContent = currentText;
+          messagesEl.scrollTop = messagesEl.scrollHeight;
+        }
+      });
+      replyBubble.textContent = typeof result === 'string' ? result : (result?.content ?? replyBubble.textContent);
+      speak(replyBubble.textContent);
+    } catch (e) {
+      replyBubble.textContent = 'Error: ' + (e && e.message ? e.message : e);
+      console.error(e);
+    } finally {
+      isGenerating = false;
+      setReady(true);
+      promptInput.focus();
+    }
+  }
+
+  // --- Voice input/output (built-in browser APIs, no extra library) ---
+  const SpeechRecognitionImpl = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognizer = null;
+  if (SpeechRecognitionImpl) {
+    recognizer = new SpeechRecognitionImpl();
+    recognizer.lang = navigator.language || 'en-US';
+    recognizer.interimResults = false;
+    recognizer.maxAlternatives = 1;
+
+    recognizer.onresult = (event) => {
+      const text = event.results[0][0].transcript;
+      promptInput.value = text;
+      micBtn.classList.remove('listening');
+      sendPrompt(text);
+    };
+    recognizer.onerror = () => micBtn.classList.remove('listening');
+    recognizer.onend = () => micBtn.classList.remove('listening');
+  }
+
+  micBtn.addEventListener('click', () => {
+    if (!recognizer) return;
+    micBtn.classList.add('listening');
+    recognizer.start();
+  });
+
+  function speak(text) {
+    if (!('speechSynthesis' in window) || !text) return;
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = navigator.language || 'en-US';
+    window.speechSynthesis.cancel();
+    window.speechSynthesis.speak(utter);
+  }
+
+  sendBtn.addEventListener('click', () => sendPrompt(promptInput.value));
+  promptInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') sendPrompt(promptInput.value);
+  });
+
+  if (!SpeechRecognitionImpl) {
+    micBtn.title = 'Voice input not supported in this browser';
+  }
+
+  // Register a minimal service worker so the app is installable as a PWA.
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('service-worker.js').catch(() => {});
+  }
+
+  initModel();
+</script>
+</body>
+</html>
